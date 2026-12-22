@@ -1,0 +1,103 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: suhail_db
+      POSTGRES_USER: suhail
+      POSTGRES_PASSWORD: suhail_secret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U suhail -d suhail_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadminpassword
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+
+  api:
+    build: .
+    env_file: .env
+    command: >
+      sh -c "python manage.py migrate &&
+             gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 4 --threads 4 --timeout 120"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    ports:
+      - "8000:8000"
+
+  # Fast WebP derivative generation (high concurrency, low RAM via pyvips)
+  worker-media:
+    build: .
+    env_file: .env
+    command: celery -A config worker -Q media_fast,maintenance --concurrency=6 --prefetch-multiplier=1 -l info
+    depends_on:
+      - db
+      - redis
+
+  # Dedicated AI face embedding extraction (memory-heavy InsightFace ONNX model)
+  worker-face:
+    build: .
+    env_file: .env
+    command: celery -A config worker -Q face_index --concurrency=2 --prefetch-multiplier=1 -l info
+    depends_on:
+      - db
+      - redis
+
+  # Isolated notification queue so bulk photo uploads never delay booking alerts
+  worker-notify:
+    build: .
+    env_file: .env
+    command: celery -A config worker -Q notifications --concurrency=2 -l info
+    depends_on:
+      - db
+      - redis
+
+  beat:
+    build: .
+    env_file: .env
+    command: celery -A config beat -l info
+    depends_on:
+      - redis
+
+  flower:
+    build: .
+    env_file: .env
+    command: celery -A config flower --port=5555
+    ports:
+      - "5555:5555"
+    depends_on:
+      - redis
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "80:80"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
