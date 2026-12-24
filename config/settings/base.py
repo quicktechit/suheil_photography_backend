@@ -212,7 +212,13 @@ SPECTACULAR_SETTINGS = {
 # CORS
 CORS_ALLOWED_ORIGINS = env.list(
     "CORS_ALLOWED_ORIGINS",
-    default=["http://localhost:5173", "http://localhost:3000"],
+    default=[
+        "https://graceful-pony-228125.netlify.app",
+        "http://localhost:5173",
+        "http://localhost:5174",
+        "http://localhost:3000",
+        "http://192.168.0.134:5174",
+    ],
 )
 CORS_ALLOW_HEADERS = [
     "accept",
