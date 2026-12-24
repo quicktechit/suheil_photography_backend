@@ -21,11 +21,11 @@ logger = logging.getLogger(__name__)
 )
 def extract_photo_face_embeddings(self, photo_id: str) -> dict:
     photo = EventPhoto.objects.select_related("event", "batch").get(id=photo_id)
-    source_key = photo.preview_key or photo.original_key
+    source_key = photo.original_key or photo.preview_key
 
     try:
         raw_bytes = read_media_bytes(source_key)
-        faces = extract_faces_from_bytes(raw_bytes)
+        faces = extract_faces_from_bytes(raw_bytes, multi_scale=True)
 
         # Idempotent re-index
         PhotoFaceEmbedding.objects.filter(photo=photo).delete()

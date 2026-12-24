@@ -1,7 +1,6 @@
 """Pytest verification for cameraman register, login (username/email), default admin, and profile APIs."""
 import pytest
 from django.contrib.auth import get_user_model
-from django.core.management import call_command
 from rest_framework.test import APIClient
 
 User = get_user_model()
@@ -125,9 +124,12 @@ def test_cameraman_register_login_and_profile_flow():
 
 
 @pytest.mark.django_db
-def test_default_admin_seeded_and_can_login():
-    call_command("seed_initial_data")
-    admin = User.objects.get(username="khan")
+def test_default_admin_can_login():
+    admin = User.objects.create_superuser(
+        username="khan",
+        email="khan@gmail.com",
+        password="StrongAdminPassword!99",
+    )
     assert admin.is_staff is True
     assert admin.is_superuser is True
     assert admin.is_active is True
@@ -135,7 +137,7 @@ def test_default_admin_seeded_and_can_login():
     client = APIClient()
     login_resp = client.post(
         "/api/v1/studio/auth/login/",
-        data={"username": "khan", "password": "112233"},
+        data={"username": "khan", "password": "StrongAdminPassword!99"},
         format="json",
     )
     assert login_resp.status_code == 200

@@ -7,15 +7,21 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 env = environ.Env(
     DEBUG=(bool, False),
     USE_S3_STORAGE=(bool, True),
+    USE_IMGBB_STORAGE=(bool, False),
+    IMGBB_UPLOAD_URL=(str, "https://api.imgbb.com/1/upload"),
     BULK_MAX_FILES_PER_BATCH=(int, 200),
     MULTIPART_THRESHOLD_BYTES=(int, 10 * 1024 * 1024),   # 10 MB
     MULTIPART_PART_SIZE_BYTES=(int, 8 * 1024 * 1024),     # 8 MB per part
     MAX_IMAGE_UPLOAD_BYTES=(int, 250 * 1024 * 1024),      # 250 MB per RAW/TIFF
     PRESIGNED_UPLOAD_TTL_SECONDS=(int, 3600),
     PRESIGNED_DOWNLOAD_TTL_SECONDS=(int, 900),
-    FACE_COSINE_THRESHOLD=(float, 0.42),
-    FACE_MODEL_NAME=(str, "buffalo_l"),
+    FACE_COSINE_THRESHOLD=(float, 0.60),
+    FACE_MODEL_NAME=(str, "antelopev2"),
     FACE_DET_SIZE=(int, 640),
+    FACE_INDEX_DET_SIZE=(int, 1280),
+    FACE_DET_THRESH=(float, 0.50),
+    FACE_INDEX_DET_THRESH=(float, 0.35),
+    FACE_MIN_BBOX_PX=(int, 20),
 )
 environ.Env.read_env(BASE_DIR / ".env")
 
@@ -124,6 +130,12 @@ if USE_S3_STORAGE:
         "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
     }
 
+# ImgBB image hosting (optional alternative to S3/R2 — max 32 MB per image, public URLs)
+USE_IMGBB_STORAGE = env("USE_IMGBB_STORAGE")
+IMGBB_API_KEY = env("IMGBB_API_KEY", default="")
+IMGBB_UPLOAD_URL = env("IMGBB_UPLOAD_URL")
+IMGBB_MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+
 # Bulk upload & media pipeline tunables
 BULK_MAX_FILES_PER_BATCH = env("BULK_MAX_FILES_PER_BATCH")
 MULTIPART_THRESHOLD_BYTES = env("MULTIPART_THRESHOLD_BYTES")
@@ -149,6 +161,10 @@ ALLOWED_IMAGE_CONTENT_TYPES = {
 FACE_MODEL_NAME = env("FACE_MODEL_NAME")
 FACE_COSINE_THRESHOLD = env("FACE_COSINE_THRESHOLD")
 FACE_DET_SIZE = env("FACE_DET_SIZE")
+FACE_INDEX_DET_SIZE = env("FACE_INDEX_DET_SIZE")
+FACE_DET_THRESH = env("FACE_DET_THRESH")
+FACE_INDEX_DET_THRESH = env("FACE_INDEX_DET_THRESH")
+FACE_MIN_BBOX_PX = env("FACE_MIN_BBOX_PX")
 
 # DRF & OpenAPI
 REST_FRAMEWORK = {

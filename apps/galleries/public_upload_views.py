@@ -9,13 +9,17 @@ Workflow:
    - POST /api/v1/public/albums/<slug>/photos/presign/
    - POST /api/v1/public/albums/<slug>/photos/confirm/
 5. Poll status: GET /api/v1/public/albums/<slug>/status/
+6. Admin image management (Admin JWT required):
+   - List album images: GET /api/v1/public/albums/<slug>/photos/
+   - View / delete single image: GET|DELETE /api/v1/public/albums/<slug>/photos/<photo_id>/
 """
+import logging
 import uuid
 from django.db import transaction
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils.text import slugify
-from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, inline_serializer
 from rest_framework import generics, permissions, serializers, status
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -23,16 +27,25 @@ from rest_framework.views import APIView
 
 from apps.galleries.models import Event, EventPhoto, UploadBatch
 from apps.galleries.serializers import (
+    AdminEventPhotoSerializer,
     BulkConfirmRequestSerializer,
     BulkPresignRequestSerializer,
     EventListSerializer,
 )
 from apps.galleries.services.multipart import (
+    abort_multipart_upload,
     build_original_object_key,
     complete_multipart_upload,
     create_presigned_upload_plan,
 )
+from apps.galleries.storage import (
+    S3ConfigurationError,
+    delete_media_object,
+    ensure_s3_configured,
+)
 from apps.galleries.tasks import generate_photo_derivatives
+
+logger = logging.getLogger(__name__)
 
 
 class PublicAlbumGetOrCreateSerializer(serializers.Serializer):
@@ -197,6 +210,16 @@ class PublicBulkPresignPhotosView(APIView):
         serializer = BulkPresignRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         payload = serializer.validated_data
+
+        try:
+            ensure_s3_configured(
+                direct_upload_hint=f"POST /api/v1/studio/events/{event.slug}/photos/upload/"
+            )
+        except S3ConfigurationError as exc:
+            return Response(
+                {"code": exc.code, "detail": str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
         idem_key = payload.get("idempotency_key") or None
         if idem_key:
@@ -396,3 +419,73 @@ class PublicAlbumStatusView(APIView):
         counts["progress_percent"] = round((counts["indexed"] / total) * 100, 1)
         counts["event_slug"] = event.slug
         return Response(counts)
+
+
+@extend_schema(
+    parameters=[
+        OpenApiParameter(
+            name="status",
+            type=str,
+            location=OpenApiParameter.QUERY,
+            required=False,
+            enum=EventPhoto.ProcessingStatus.values,
+            description="Optional filter by photo processing status.",
+        ),
+    ],
+)
+class PublicAlbumPhotoListView(generics.ListAPIView):
+    """Admin-only paginated list of all images inside an album."""
+    permission_classes = [permissions.IsAdminUser]
+    serializer_class = AdminEventPhotoSerializer
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return EventPhoto.objects.none()
+        event = get_object_or_404(Event, slug=self.kwargs["slug"])
+        qs = EventPhoto.objects.filter(event=event)
+        status_filter = self.request.query_params.get("status", "").strip()
+        if status_filter:
+            qs = qs.filter(face_index_status=status_filter)
+        return qs
+
+
+class PublicAlbumPhotoDetailView(generics.RetrieveDestroyAPIView):
+    """Admin-only endpoint to view or delete a single image from an album."""
+    permission_classes = [permissions.IsAdminUser]
+    serializer_class = AdminEventPhotoSerializer
+    lookup_url_kwarg = "photo_id"
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return EventPhoto.objects.none()
+        event = get_object_or_404(Event, slug=self.kwargs["slug"])
+        return EventPhoto.objects.filter(event=event)
+
+    def perform_destroy(self, instance: EventPhoto) -> None:
+        if instance.multipart_upload_id:
+            try:
+                abort_multipart_upload(
+                    object_key=instance.original_key,
+                    upload_id=instance.multipart_upload_id,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Could not abort multipart upload for photo %s: %s",
+                    instance.id,
+                    exc,
+                )
+
+        for key in dict.fromkeys((instance.original_key, instance.preview_key, instance.thumbnail_key)):
+            if not key:
+                continue
+            try:
+                delete_media_object(key)
+            except Exception as exc:
+                logger.warning(
+                    "Could not delete media object %s for photo %s: %s",
+                    key,
+                    instance.id,
+                    exc,
+                )
+
+        instance.delete()

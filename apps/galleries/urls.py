@@ -2,6 +2,8 @@ from django.urls import path
 from apps.galleries.public_upload_views import (
     PublicAlbumGetOrCreateView,
     PublicAlbumListView,
+    PublicAlbumPhotoDetailView,
+    PublicAlbumPhotoListView,
     PublicAlbumStatusView,
     PublicBulkConfirmPhotosView,
     PublicBulkPresignPhotosView,
@@ -22,7 +24,9 @@ urlpatterns = [
     # Public User Bulk Upload (NO AUTH REQUIRED — select or create album, then bulk upload)
     path("public/albums/", PublicAlbumListView.as_view(), name="public-album-list"),
     path("public/albums/get-or-create/", PublicAlbumGetOrCreateView.as_view(), name="public-album-get-or-create"),
+    path("public/albums/<slug:slug>/photos/", PublicAlbumPhotoListView.as_view(), name="public-album-photos"),
     path("public/albums/<slug:slug>/photos/presign/", PublicBulkPresignPhotosView.as_view(), name="public-bulk-presign"),
     path("public/albums/<slug:slug>/photos/confirm/", PublicBulkConfirmPhotosView.as_view(), name="public-bulk-confirm"),
+    path("public/albums/<slug:slug>/photos/<uuid:photo_id>/", PublicAlbumPhotoDetailView.as_view(), name="public-album-photo-detail"),
     path("public/albums/<slug:slug>/status/", PublicAlbumStatusView.as_view(), name="public-album-status"),
 ]

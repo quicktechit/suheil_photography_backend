@@ -16,9 +16,14 @@ class EventPhotoInline(admin.TabularInline):
     @admin.display(description="Preview")
     def thumbnail_preview(self, obj: EventPhoto):
         if obj.thumbnail_key:
+            src = (
+                obj.thumbnail_key
+                if obj.thumbnail_key.startswith(("http://", "https://"))
+                else f"/media/{obj.thumbnail_key}"
+            )
             return format_html(
-                '<img src="/media/{}" style="height:44px;width:44px;object-fit:cover;border-radius:4px;" />',
-                obj.thumbnail_key,
+                '<img src="{}" style="height:44px;width:44px;object-fit:cover;border-radius:4px;" />',
+                src,
             )
         return "Processing"
 

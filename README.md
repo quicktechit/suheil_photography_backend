@@ -37,12 +37,11 @@ Run this SQL once in pgAdmin / DBeaver / `psql` (or Neon/Supabase SQL Editor):
 CREATE EXTENSION IF NOT EXISTS vector;
 ```
 
-## 5. Migrate, Seed Data & Run Server
+## 5. Migrate & Run Server
 ```bash
 python manage.py makemigrations
 python manage.py migrate
 python manage.py createsuperuser
-python manage.py seed_initial_data
 python manage.py runserver 8000
 ```
 

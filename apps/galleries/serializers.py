@@ -7,7 +7,9 @@ from apps.galleries.models import Event, EventPhoto, UploadBatch
 def _build_public_media_url(key: str) -> str:
     if not key:
         return ""
-    if settings.AWS_S3_CUSTOM_DOMAIN:
+    if key.startswith(("http://", "https://")):
+        return key
+    if settings.USE_S3_STORAGE and settings.AWS_S3_CUSTOM_DOMAIN:
         return f"https://{settings.AWS_S3_CUSTOM_DOMAIN}/{key}"
     return f"{settings.MEDIA_URL}{key}"
 
@@ -39,6 +41,22 @@ class EventPhotoSerializer(serializers.ModelSerializer):
 
     def get_thumbnail_url(self, obj: EventPhoto) -> str:
         return _build_public_media_url(obj.thumbnail_key)
+
+
+class AdminEventPhotoSerializer(EventPhotoSerializer):
+    original_url = serializers.SerializerMethodField()
+
+    class Meta(EventPhotoSerializer.Meta):
+        fields = EventPhotoSerializer.Meta.fields + [
+            "original_url",
+            "batch",
+            "sha256_checksum",
+            "processing_error",
+            "processed_at",
+        ]
+
+    def get_original_url(self, obj: EventPhoto) -> str:
+        return _build_public_media_url(obj.original_key)
 
 
 class EventListSerializer(serializers.ModelSerializer):

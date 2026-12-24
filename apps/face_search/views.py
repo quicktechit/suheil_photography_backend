@@ -1,4 +1,5 @@
 """Privacy-first synchronous selfie search endpoint backed by pgvector cosine distance."""
+import logging
 import time
 from django.conf import settings
 from drf_spectacular.utils import extend_schema, inline_serializer
@@ -10,10 +11,16 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from apps.face_search.models import FaceSearchSession, PhotoFaceEmbedding
-from apps.face_search.services import extract_faces_from_bytes
+from apps.face_search.services import (
+    FaceSearchUnavailableError,
+    InvalidImageError,
+    extract_faces_from_bytes,
+)
 from apps.galleries.models import Event, EventPhoto
 from apps.galleries.serializers import EventPhotoSerializer
 from apps.galleries.storage import generate_presigned_download_url
+
+logger = logging.getLogger(__name__)
 
 
 class FaceSearchView(APIView):
@@ -65,11 +72,30 @@ class FaceSearchView(APIView):
         selfie_bytes = selfie_file.read()
         try:
             faces = extract_faces_from_bytes(selfie_bytes)
-        except Exception:
+        except InvalidImageError as exc:
+            logger.warning("Face search rejected invalid image: %s", exc)
             FaceSearchSession.objects.create(
                 event=event, status=FaceSearchSession.Status.ERROR, latency_ms=int((time.monotonic() - t0) * 1000)
             )
             return Response({"code": "invalid_image", "detail": "Unable to process image."}, status=status.HTTP_400_BAD_REQUEST)
+        except FaceSearchUnavailableError as exc:
+            logger.warning("Face search unavailable: %s", exc)
+            FaceSearchSession.objects.create(
+                event=event, status=FaceSearchSession.Status.ERROR, latency_ms=int((time.monotonic() - t0) * 1000)
+            )
+            return Response(
+                {"code": "face_search_unavailable", "detail": str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except Exception:
+            logger.exception("Unexpected error during face search.")
+            FaceSearchSession.objects.create(
+                event=event, status=FaceSearchSession.Status.ERROR, latency_ms=int((time.monotonic() - t0) * 1000)
+            )
+            return Response(
+                {"code": "face_search_error", "detail": "Face search failed unexpectedly."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
 
         if len(faces) != 1:
             session_status = (
@@ -94,7 +120,7 @@ class FaceSearchView(APIView):
             qs.annotate(distance=CosineDistance("embedding", vec))
             .filter(distance__lt=threshold)
             .order_by("distance")
-            .values_list("photo_id", "distance")[:120]
+            .values_list("photo_id", "distance")[:400]
         )
 
         # Deduplicate keeping best similarity score per photo

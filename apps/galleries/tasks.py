@@ -46,11 +46,15 @@ def generate_photo_derivatives(self, photo_id: str) -> dict:
         thumb_key = f"events/{photo.event.slug}/thumbnails/{photo.id}.webp"
 
         cache_header = "public, max-age=31536000, immutable"
-        save_media_bytes(preview_key, preview_bytes, content_type="image/webp", cache_control=cache_header)
-        save_media_bytes(thumb_key, thumb_bytes, content_type="image/webp", cache_control=cache_header)
+        stored_preview_key = save_media_bytes(
+            preview_key, preview_bytes, content_type="image/webp", cache_control=cache_header
+        )
+        stored_thumb_key = save_media_bytes(
+            thumb_key, thumb_bytes, content_type="image/webp", cache_control=cache_header
+        )
 
-        photo.preview_key = preview_key
-        photo.thumbnail_key = thumb_key
+        photo.preview_key = stored_preview_key
+        photo.thumbnail_key = stored_thumb_key
         photo.width = width
         photo.height = height
         photo.save(update_fields=["preview_key", "thumbnail_key", "width", "height"])

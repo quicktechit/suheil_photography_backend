@@ -29,7 +29,12 @@ from apps.galleries.services.multipart import (
     complete_multipart_upload,
     create_presigned_upload_plan,
 )
-from apps.galleries.storage import save_media_bytes
+from apps.galleries.storage import (
+    ImgBBStorageError,
+    S3ConfigurationError,
+    ensure_s3_configured,
+    save_media_bytes,
+)
 from apps.galleries.tasks import generate_photo_derivatives
 
 
@@ -244,7 +249,11 @@ class StudioDirectUploadPhotosView(APIView):
 
             photo_id = uuid.uuid4()
             object_key = build_original_object_key(event.slug, filename, photo_id)
-            save_media_bytes(object_key, raw_bytes, content_type=raw_content_type)
+            try:
+                stored_key = save_media_bytes(object_key, raw_bytes, content_type=raw_content_type)
+            except ImgBBStorageError as exc:
+                errors.append({"filename": filename, "error": str(exc)})
+                continue
 
             set_as_cover = mark_cover and idx == 0
             if set_as_cover:
@@ -258,7 +267,7 @@ class StudioDirectUploadPhotosView(APIView):
                 content_type=raw_content_type,
                 file_size_bytes=len(raw_bytes),
                 sha256_checksum=sha,
-                original_key=object_key,
+                original_key=stored_key,
                 sort_order=base_sort_order + idx,
                 is_cover=set_as_cover,
                 face_index_status=EventPhoto.ProcessingStatus.PENDING,
@@ -318,6 +327,16 @@ class BulkPresignPhotosView(APIView):
         serializer = BulkPresignRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         payload = serializer.validated_data
+
+        try:
+            ensure_s3_configured(
+                direct_upload_hint=f"POST /api/v1/studio/events/{event.slug}/photos/upload/"
+            )
+        except S3ConfigurationError as exc:
+            return Response(
+                {"code": exc.code, "detail": str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
         idem_key = payload.get("idempotency_key") or None
         if idem_key:

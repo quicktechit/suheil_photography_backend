@@ -15,7 +15,13 @@ def _make_jpeg_bytes(color=(120, 40, 80), size=(64, 48)) -> bytes:
 
 
 @pytest.mark.django_db
-def test_bulk_presign_selects_multipart_for_large_files(monkeypatch):
+def test_bulk_presign_selects_multipart_for_large_files(settings, monkeypatch):
+    settings.USE_IMGBB_STORAGE = False
+    settings.USE_S3_STORAGE = True
+    settings.AWS_S3_ENDPOINT_URL = "https://r2.example"
+    settings.AWS_ACCESS_KEY_ID = "test-access-key"
+    settings.AWS_SECRET_ACCESS_KEY = "test-secret-key"
+
     user = get_user_model().objects.create_user(username="photographer", password="secret")
     event = Event.objects.create(slug="test-wedding", code="SUH-T1", name_en="Test Wedding", name_ar="تجربة")
 
@@ -66,6 +72,7 @@ def test_bulk_presign_selects_multipart_for_large_files(monkeypatch):
 @pytest.mark.django_db
 def test_direct_upload_requires_login_and_skips_batch(settings, tmp_path):
     settings.MEDIA_ROOT = tmp_path
+    settings.USE_IMGBB_STORAGE = False
     settings.USE_S3_STORAGE = False
     settings.CELERY_TASK_ALWAYS_EAGER = True
 
@@ -131,7 +138,13 @@ def test_direct_upload_requires_login_and_skips_batch(settings, tmp_path):
 
 
 @pytest.mark.django_db
-def test_public_album_get_or_create_custom_name_and_auth_required_for_upload(monkeypatch):
+def test_public_album_get_or_create_custom_name_and_auth_required_for_upload(settings, monkeypatch):
+    settings.USE_IMGBB_STORAGE = False
+    settings.USE_S3_STORAGE = True
+    settings.AWS_S3_ENDPOINT_URL = "https://r2.example"
+    settings.AWS_ACCESS_KEY_ID = "test-access-key"
+    settings.AWS_SECRET_ACCESS_KEY = "test-secret-key"
+
     class FakeS3:
         def generate_presigned_url(self, op, Params, ExpiresIn):
             return f"https://r2.example/{Params['Key']}?op={op}"
@@ -265,3 +278,318 @@ def test_public_upload_endpoints_expose_request_body_in_openapi_schema():
     assert "requestBody" in presign_op
     confirm_op = schema["paths"]["/api/v1/public/albums/{slug}/photos/confirm/"]["post"]
     assert "requestBody" in confirm_op
+
+
+@pytest.mark.django_db
+def test_bulk_presign_returns_503_when_s3_disabled_or_endpoint_invalid(settings):
+    settings.USE_IMGBB_STORAGE = False
+    user = get_user_model().objects.create_user(username="cam_s3_check", password="secret")
+    event = Event.objects.create(slug="test", code="SUH-S3", name_en="Test", name_ar="تجربة")
+
+    client = APIClient()
+    client.force_authenticate(user=user)
+    payload = {
+        "files": [
+            {
+                "client_id": "img-1",
+                "filename": "photo.jpg",
+                "content_type": "image/jpeg",
+                "file_size_bytes": 1024 * 1024,
+                "sha256_checksum": "d" * 64,
+            }
+        ]
+    }
+
+    settings.USE_S3_STORAGE = False
+    settings.AWS_S3_ENDPOINT_URL = "https://<account-id>.r2.cloudflarestorage.com"
+    for url in (
+        f"/api/v1/studio/events/{event.slug}/photos/presign/",
+        f"/api/v1/public/albums/{event.slug}/photos/presign/",
+    ):
+        resp = client.post(url, data=payload, format="json")
+        assert resp.status_code == 503
+        assert resp.data["code"] == "s3_storage_disabled"
+    assert UploadBatch.objects.count() == 0
+    assert EventPhoto.objects.count() == 0
+
+    settings.USE_S3_STORAGE = True
+    settings.AWS_S3_ENDPOINT_URL = "https://<account-id>.r2.cloudflarestorage.com"
+    for url in (
+        f"/api/v1/studio/events/{event.slug}/photos/presign/",
+        f"/api/v1/public/albums/{event.slug}/photos/presign/",
+    ):
+        resp = client.post(url, data=payload, format="json")
+        assert resp.status_code == 503
+        assert resp.data["code"] == "invalid_s3_endpoint"
+    assert UploadBatch.objects.count() == 0
+    assert EventPhoto.objects.count() == 0
+
+    settings.AWS_S3_ENDPOINT_URL = "https://r2.example"
+    settings.AWS_ACCESS_KEY_ID = "your-r2-or-s3-access-key"
+    settings.AWS_SECRET_ACCESS_KEY = "your-r2-or-s3-secret-key"
+    resp = client.post(f"/api/v1/studio/events/{event.slug}/photos/presign/", data=payload, format="json")
+    assert resp.status_code == 503
+    assert resp.data["code"] == "invalid_s3_credentials"
+    assert UploadBatch.objects.count() == 0
+    assert EventPhoto.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_direct_upload_uses_imgbb_when_enabled(settings, monkeypatch):
+    import json
+    from apps.galleries.storage import generate_presigned_download_url
+
+    settings.USE_IMGBB_STORAGE = True
+    settings.USE_S3_STORAGE = False
+    settings.IMGBB_API_KEY = "unit-test-key"
+    settings.CELERY_TASK_ALWAYS_EAGER = True
+
+    img_bytes = _make_jpeg_bytes(color=(30, 90, 150))
+    uploaded_urls = [
+        "https://i.ibb.co/aaa111/original.jpg",
+        "https://i.ibb.co/bbb222/preview.webp",
+        "https://i.ibb.co/ccc333/thumb.webp",
+    ]
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    def fake_urlopen(req, timeout=60):
+        calls.append((req.full_url, req.get_method()))
+        if req.get_method() == "POST":
+            idx = len([c for c in calls if c[1] == "POST"]) - 1
+            return FakeResponse(json.dumps({
+                "success": True,
+                "status": 200,
+                "data": {"url": uploaded_urls[idx]},
+            }).encode("utf-8"))
+        return FakeResponse(img_bytes)
+
+    monkeypatch.setattr("apps.galleries.storage.urlopen", fake_urlopen)
+
+    event = Event.objects.create(slug="imgbb-wedding", code="SUH-BB1", name_en="ImgBB Wedding", name_ar="تجربة")
+    user = get_user_model().objects.create_user(username="cam_imgbb", password="secret")
+    client = APIClient()
+    client.force_authenticate(user=user)
+
+    # Presign explains that ImgBB uses direct upload instead
+    presign_resp = client.post(
+        f"/api/v1/studio/events/{event.slug}/photos/presign/",
+        data={
+            "files": [
+                {
+                    "client_id": "img-1",
+                    "filename": "shot.jpg",
+                    "content_type": "image/jpeg",
+                    "file_size_bytes": 1024,
+                }
+            ]
+        },
+        format="json",
+    )
+    assert presign_resp.status_code == 503
+    assert presign_resp.data["code"] == "imgbb_presign_unsupported"
+
+    # Direct upload stores original + preview + thumbnail on ImgBB
+    resp = client.post(
+        f"/api/v1/studio/events/{event.slug}/photos/upload/",
+        data={"files": [SimpleUploadedFile("shot.jpg", img_bytes, content_type="image/jpeg")]},
+        format="multipart",
+    )
+    assert resp.status_code == 201
+    assert resp.data["uploaded_count"] == 1
+    photo = EventPhoto.objects.get(event=event)
+    assert photo.original_key == uploaded_urls[0]
+    assert photo.preview_key == uploaded_urls[1]
+    assert photo.thumbnail_key == uploaded_urls[2]
+    assert resp.data["photos"][0]["preview_url"] == uploaded_urls[1]
+    assert resp.data["photos"][0]["thumbnail_url"] == uploaded_urls[2]
+    assert generate_presigned_download_url(photo.original_key) == uploaded_urls[0]
+
+    # Files larger than ImgBB's 32 MB limit return a clear per-file error
+    settings.IMGBB_MAX_UPLOAD_BYTES = 10
+    big_resp = client.post(
+        f"/api/v1/studio/events/{event.slug}/photos/upload/",
+        data={"files": [SimpleUploadedFile("big.jpg", _make_jpeg_bytes(color=(1, 2, 3)), content_type="image/jpeg")]},
+        format="multipart",
+    )
+    assert big_resp.status_code == 400
+    assert big_resp.data["uploaded_count"] == 0
+    assert big_resp.data["error_count"] == 1
+    assert "ImgBB" in big_resp.data["errors"][0]["error"]
+
+
+@pytest.mark.django_db
+def test_admin_can_list_view_and_delete_album_images(settings, tmp_path, monkeypatch):
+    settings.MEDIA_ROOT = tmp_path
+    settings.USE_IMGBB_STORAGE = False
+    settings.USE_S3_STORAGE = False
+    settings.CELERY_TASK_ALWAYS_EAGER = True
+
+    event = Event.objects.create(
+        slug="admin-manage-album",
+        code="SUH-ADM1",
+        name_en="Admin Manage Album",
+        name_ar="إدارة الألبوم",
+    )
+    other_event = Event.objects.create(
+        slug="other-album",
+        code="SUH-ADM2",
+        name_en="Other Album",
+        name_ar="ألبوم آخر",
+    )
+
+    admin = get_user_model().objects.create_superuser(
+        username="khan_admin",
+        email="khan_admin@example.com",
+        password="StrongAdminPassword!99",
+    )
+    cameraman = get_user_model().objects.create_user(
+        username="cam_non_admin",
+        email="cam_non_admin@example.com",
+        password="StrongPassword!99",
+    )
+
+    client = APIClient()
+    client.force_authenticate(user=cameraman)
+
+    # Upload a photo as cameraman
+    img_1 = _make_jpeg_bytes(color=(15, 25, 35))
+    img_2 = _make_jpeg_bytes(color=(80, 90, 100))
+    upload_resp = client.post(
+        f"/api/v1/studio/events/{event.slug}/photos/upload/",
+        data={
+            "files": [
+                SimpleUploadedFile("img1.jpg", img_1, content_type="image/jpeg"),
+                SimpleUploadedFile("img2.jpg", img_2, content_type="image/jpeg"),
+            ]
+        },
+        format="multipart",
+    )
+    assert upload_resp.status_code == 201
+    photos = list(EventPhoto.objects.filter(event=event).order_by("sort_order", "created_at"))
+    assert len(photos) == 2
+    photo_1, photo_2 = photos
+    photo_2.face_index_status = EventPhoto.ProcessingStatus.FAILED
+    photo_2.processing_error = "sample error"
+    photo_2.save(update_fields=["face_index_status", "processing_error"])
+
+    list_url = f"/api/v1/public/albums/{event.slug}/photos/"
+    detail_url = f"/api/v1/public/albums/{event.slug}/photos/{photo_1.id}/"
+
+    # Unauthenticated -> 401
+    anon_client = APIClient()
+    assert anon_client.get(list_url).status_code == 401
+    assert anon_client.get(detail_url).status_code == 401
+    assert anon_client.delete(detail_url).status_code == 401
+
+    # Non-admin cameraman -> 403
+    assert client.get(list_url).status_code == 403
+    assert client.get(detail_url).status_code == 403
+    assert client.delete(detail_url).status_code == 403
+
+    # Admin can list all photos in album
+    client.force_authenticate(user=admin)
+    list_resp = client.get(list_url)
+    assert list_resp.status_code == 200
+    assert list_resp.data["count"] == 2
+    assert "original_url" in list_resp.data["results"][0]
+    assert "preview_url" in list_resp.data["results"][0]
+    assert "thumbnail_url" in list_resp.data["results"][0]
+
+    # Admin can filter by processing status
+    failed_resp = client.get(list_url, {"status": "failed"})
+    assert failed_resp.status_code == 200
+    assert failed_resp.data["count"] == 1
+    assert failed_resp.data["results"][0]["id"] == str(photo_2.id)
+    assert failed_resp.data["results"][0]["processing_error"] == "sample error"
+
+    # Admin can view single photo detail
+    detail_resp = client.get(detail_url)
+    assert detail_resp.status_code == 200
+    assert detail_resp.data["id"] == str(photo_1.id)
+    assert detail_resp.data["original_filename"] == "img1.jpg"
+    assert detail_resp.data["original_url"].endswith(photo_1.original_key)
+
+    # Cross-album access returns 404
+    wrong_album_url = f"/api/v1/public/albums/{other_event.slug}/photos/{photo_1.id}/"
+    assert client.get(wrong_album_url).status_code == 404
+    assert client.delete(wrong_album_url).status_code == 404
+
+    # Local files exist before delete
+    orig_path = tmp_path / photo_1.original_key
+    prev_path = tmp_path / photo_1.preview_key
+    thumb_path = tmp_path / photo_1.thumbnail_key
+    assert orig_path.exists()
+    assert prev_path.exists()
+    assert thumb_path.exists()
+
+    # Admin deletes photo_1 -> DB row & local files removed
+    del_resp = client.delete(detail_url)
+    assert del_resp.status_code == 204
+    assert not EventPhoto.objects.filter(id=photo_1.id).exists()
+    assert not orig_path.exists()
+    assert not prev_path.exists()
+    assert not thumb_path.exists()
+
+    # Photo_2 remains untouched
+    assert EventPhoto.objects.filter(id=photo_2.id).exists()
+
+    # S3 delete + multipart abort path
+    settings.USE_S3_STORAGE = True
+    settings.AWS_STORAGE_BUCKET_NAME = "test-bucket"
+    deleted_keys = []
+    aborted_uploads = []
+
+    class FakeS3:
+        def delete_object(self, Bucket, Key):
+            deleted_keys.append((Bucket, Key))
+
+        def abort_multipart_upload(self, Bucket, Key, UploadId):
+            aborted_uploads.append((Bucket, Key, UploadId))
+
+    monkeypatch.setattr("apps.galleries.storage.get_s3_client", lambda: FakeS3())
+    monkeypatch.setattr("apps.galleries.services.multipart.get_s3_client", lambda: FakeS3())
+
+    photo_2.multipart_upload_id = "mp-abort-1"
+    photo_2.original_key = f"events/{event.slug}/originals/{photo_2.id}.jpg"
+    photo_2.preview_key = f"events/{event.slug}/previews/{photo_2.id}.webp"
+    photo_2.thumbnail_key = "https://i.ibb.co/remote/thumb.webp"  # remote URL should be skipped
+    photo_2.save()
+
+    s3_del_resp = client.delete(f"/api/v1/public/albums/{event.slug}/photos/{photo_2.id}/")
+    assert s3_del_resp.status_code == 204
+    assert not EventPhoto.objects.filter(id=photo_2.id).exists()
+    assert aborted_uploads == [("test-bucket", photo_2.original_key, "mp-abort-1")]
+    assert deleted_keys == [
+        ("test-bucket", photo_2.original_key),
+        ("test-bucket", photo_2.preview_key),
+    ]
+
+
+@pytest.mark.django_db
+def test_admin_album_photo_endpoints_in_openapi_schema():
+    client = APIClient()
+    resp = client.get("/api/schema/", {"format": "json"})
+    assert resp.status_code == 200
+    schema = resp.json()
+
+    list_op = schema["paths"]["/api/v1/public/albums/{slug}/photos/"]["get"]
+    assert list_op["tags"] == ["v1"]
+    param_names = {p["name"] for p in list_op.get("parameters", [])}
+    assert "status" in param_names
+
+    detail_path = schema["paths"]["/api/v1/public/albums/{slug}/photos/{photo_id}/"]
+    assert "get" in detail_path
+    assert "delete" in detail_path
