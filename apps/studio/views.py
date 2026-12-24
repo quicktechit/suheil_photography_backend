@@ -7,7 +7,7 @@ from django.db import transaction
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils.text import slugify
-from drf_spectacular.utils import extend_schema, inline_serializer
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import generics, permissions, serializers, status
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
@@ -157,6 +157,34 @@ class StudioPackageDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [permissions.IsAuthenticated]
     queryset = Package.objects.all()
     serializer_class = StudioPackageWriteSerializer
+
+
+@extend_schema(
+    parameters=[
+        OpenApiParameter(
+            name="status",
+            type=str,
+            location=OpenApiParameter.QUERY,
+            required=False,
+            enum=EventPhoto.ProcessingStatus.values,
+            description="Optional filter by photo processing status.",
+        ),
+    ],
+)
+class StudioEventPhotoListView(generics.ListAPIView):
+    """Authenticated paginated list of all photos uploaded inside an album (published or draft)."""
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = EventPhotoSerializer
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return EventPhoto.objects.none()
+        event = get_object_or_404(Event, slug=self.kwargs["slug"])
+        qs = EventPhoto.objects.filter(event=event)
+        status_filter = self.request.query_params.get("status", "").strip()
+        if status_filter:
+            qs = qs.filter(face_index_status=status_filter)
+        return qs
 
 
 class StudioDirectUploadPhotosView(APIView):

@@ -593,3 +593,61 @@ def test_admin_album_photo_endpoints_in_openapi_schema():
     detail_path = schema["paths"]["/api/v1/public/albums/{slug}/photos/{photo_id}/"]
     assert "get" in detail_path
     assert "delete" in detail_path
+
+
+@pytest.mark.django_db
+def test_studio_event_photo_list_for_cameraman():
+    event = Event.objects.create(
+        slug="draft-album",
+        code="SUH-DR1",
+        name_en="Draft Album",
+        name_ar="مسودة",
+        is_published=False,
+    )
+    photo_indexed = EventPhoto.objects.create(
+        event=event,
+        original_filename="p1.jpg",
+        original_key=f"events/{event.slug}/originals/p1.jpg",
+        face_index_status=EventPhoto.ProcessingStatus.INDEXED,
+        sort_order=1,
+    )
+    EventPhoto.objects.create(
+        event=event,
+        original_filename="p2.jpg",
+        original_key=f"events/{event.slug}/originals/p2.jpg",
+        face_index_status=EventPhoto.ProcessingStatus.PENDING,
+        sort_order=2,
+    )
+
+    client = APIClient()
+    # Unauthenticated requests are rejected
+    assert client.get(f"/api/v1/studio/events/{event.slug}/photos/").status_code == 401
+
+    # Non-staff cameraman can list photos (including unpublished albums)
+    cameraman = get_user_model().objects.create_user(
+        username="cam_viewer",
+        password="secret",
+        is_staff=False,
+    )
+    client.force_authenticate(user=cameraman)
+
+    all_resp = client.get(f"/api/v1/studio/events/{event.slug}/photos/")
+    assert all_resp.status_code == 200
+    assert all_resp.data["count"] == 2
+    assert [p["original_filename"] for p in all_resp.data["results"]] == ["p1.jpg", "p2.jpg"]
+    assert "original_url" not in all_resp.data["results"][0]
+
+    # Optional ?status= filter works
+    filtered_resp = client.get(f"/api/v1/studio/events/{event.slug}/photos/", {"status": "indexed"})
+    assert filtered_resp.status_code == 200
+    assert filtered_resp.data["count"] == 1
+    assert filtered_resp.data["results"][0]["id"] == str(photo_indexed.id)
+
+    # Unknown album returns 404
+    assert client.get("/api/v1/studio/events/does-not-exist/photos/").status_code == 404
+
+    # OpenAPI schema includes the endpoint and status query parameter
+    schema_resp = client.get("/api/schema/", {"format": "json"})
+    assert schema_resp.status_code == 200
+    op = schema_resp.json()["paths"]["/api/v1/studio/events/{slug}/photos/"]["get"]
+    assert "status" in {p["name"] for p in op.get("parameters", [])}

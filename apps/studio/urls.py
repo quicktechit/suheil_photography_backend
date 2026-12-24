@@ -14,6 +14,7 @@ from apps.studio.views import (
     StudioDirectUploadPhotosView,
     StudioEventDetailView,
     StudioEventListCreateView,
+    StudioEventPhotoListView,
     StudioPackageDetailView,
     StudioPackageListCreateView,
 )
@@ -24,6 +25,7 @@ urlpatterns = [
     path("auth/profile/", CameramanProfileView.as_view(), name="cameraman-profile"),
     path("events/", StudioEventListCreateView.as_view(), name="studio-events"),
     path("events/<slug:slug>/", StudioEventDetailView.as_view(), name="studio-event-detail"),
+    path("events/<slug:slug>/photos/", StudioEventPhotoListView.as_view(), name="studio-event-photos"),
     path("events/<slug:slug>/photos/upload/", StudioDirectUploadPhotosView.as_view(), name="studio-direct-upload"),
     path("events/<slug:slug>/photos/presign/", BulkPresignPhotosView.as_view(), name="studio-bulk-presign"),
     path("events/<slug:slug>/photos/confirm/", BulkConfirmPhotosView.as_view(), name="studio-bulk-confirm"),
